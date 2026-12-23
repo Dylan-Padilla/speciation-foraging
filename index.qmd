@@ -1,0 +1,1655 @@
+---
+title: "Interaction Between Fitness and Genetic Diversity May Lead to the Relatively High Diversification of Active Foragers"
+format:
+  html:
+    code-line-numbers: true
+    code-fold: false
+    code-tools: true
+---
+
+
+```{r, include = FALSE}
+
+knitr::opts_chunk$set(comment = ">", fig.width = 7,
+                      fig.height = 7, dpi = 300,
+                      warning = FALSE, message = FALSE)
+
+```
+
+<br><br>
+
+### Library and session info
+
+```{r}
+
+##  Libraries
+
+library(AICcmodavg)
+library(ape)
+library(BAMMtools)
+library(bayou)
+library(caper)
+library(car)
+library(corHMM)
+library(cowplot)
+library(diversitree)
+library(geiger)
+library(ggplotify)
+library(grid)
+library(hisse)
+library(lattice)
+library(latticeExtra)
+library(MuMIn)
+library(nlme)
+library(patchwork)
+library(plotrix)
+library(png)
+library(phytools)
+library(raster)
+library(reshape)
+library(rsconnect)
+library(scales)
+library(shape)
+library(TreeSim)
+library(vioplot)
+library(viridis)
+
+## Create the manifest.json file for posit connect
+
+rsconnect::writeManifest()
+
+
+## Session info and R version
+
+sessionInfo()
+R.version
+
+```
+
+<br><br>
+
+### Loading raw data
+
+```{r}
+
+##  Loading the data
+
+raw.data <- read.csv('data/data_Meiri-2024.csv', as.is = TRUE)
+str(raw.data)
+
+
+range.data <- read.csv('data/area-of-lizard-ranges2.csv')
+str(range.data)
+colnames(range.data)[7] <- "area"
+area <- range.data[c(1, 7)]
+
+lizard.tree <- read.tree('data/zheng-wiens2016-tree.tre')
+
+## Checking out the variables
+
+unique(raw.data$Foraging.mode)
+
+raw.data$Foraging.mode[raw.data$Foraging.mode == 'ACT'] <- 'active'
+raw.data$Foraging.mode[raw.data$Foraging.mode == 'AMB'] <- 'sit-and-wait'
+raw.data$Foraging.mode[raw.data$Foraging.mode == 'Mixed'] <- 'plastic'
+
+
+## Filtering the data
+
+filt.data <- raw.data[!is.na(raw.data$Foraging.mode), ]
+str(filt.data)
+dim(filt.data)
+unique(filt.data$Foraging.mode)
+
+## How many species do we have within each
+## foraging behavior category?
+
+tapply(X = filt.data$Species,
+       INDEX = list(filt.data$Foraging.mode),       length)
+
+
+## How many species with data of body mass do we have
+## within each foraging behavior category?
+
+((bd.mass <- tapply(X = filt.data$Maximum.body.mass..g.,
+                    INDEX = list(filt.data$Foraging.mode),
+                    FUN = function(X) length(na.omit(X)))))
+
+
+## How many species with data of Mean.Tb do we have
+## within each foraging behavior category?
+
+((mean.tb <- tapply(X = filt.data$Mean.Tb,
+                    INDEX = list(filt.data$Foraging.mode),
+                    FUN = function(X) length(na.omit(X)))))
+
+
+## Merging data of lizard ranges
+
+names(area)[1] <- 'Species'
+merg.data <- merge(filt.data, area, by = 'Species')
+str(merg.data)
+
+
+## How many species with distribution range
+##data do we have within each foraging behavior category?
+
+((range.area <- tapply(X = merg.data$area,
+                       INDEX = list(merg.data$Foraging.mode),
+                       FUN = function(X) length(na.omit(X)))))
+
+
+filt.data$Species <- gsub(' ', '_', as.character(filt.data$Species))
+filt.data$Species[1:5]
+rownames(filt.data) <- filt.data$Species
+
+check <- name.check(lizard.tree, filt.data)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+pruned.tree <- drop.tip(lizard.tree, rm_phy)
+
+pruned.data <- subset(filt.data,
+                      subset = rownames(filt.data) %in% pruned.tree$tip,
+                      select = names(filt.data))
+name.check(pruned.tree, pruned.data)
+
+pruned.data$Foraging.mode <- as.factor(pruned.data$Foraging.mode)
+
+map.spp <- as.matrix(pruned.data)[ , 12]
+head(map.spp)
+
+```
+
+<br><br>
+
+### Ancestral state reconstruction based on stochastic character mapping.
+
+```{r, eval = FALSE}
+
+## Now let's do our stochastic mapping
+
+lizard.maps.ard <- make.simmap(pruned.tree, map.spp, model = "ARD",
+                               nsim = 5, pi = 'estimated', Q = 'mcmc')
+lizard.maps.sym <- make.simmap(pruned.tree, pi = 'estimated',
+                               map.spp, Q = 'mcmc', model = "SYM",
+                               nsim = 5)
+lizard.maps.er <- make.simmap(pruned.tree, map.spp, pi = 'estimated',
+                              Q = 'mcmc', model = "ER",
+                              nsim = 5)
+
+## Model selection based on AIC
+
+data.frame(Model = c("modER", "modARD", "modSYM"),
+           AIC = c(AIC(lizard.maps.er), AIC(lizard.maps.ard),
+                   AIC(lizard.maps.sym)), stringsAsFactors = FALSE)
+
+## increasing the simulations
+
+lizard.maps.sym <- make.simmap(pruned.tree,
+                               map.spp, model = "SYM", nsim = 100000)
+save(lizard.maps.sym, file = "stochastic.map.sym.RData")
+
+
+```
+
+```{r,  include = FALSE, eval = FALSE}
+
+load('data/stochastic.map.sym.RData')
+
+```
+
+
+```{r, eval = FALSE}
+
+## convert to tree with unbranching nodes
+
+idx <- sample(1:length(lizard.maps.sym), 1)
+tt <- map.to.singleton(lizard.maps.sym[[idx]])
+
+## compute all node heights
+
+H <- nodeHeights(tt)
+
+## pull out heights all all events
+
+h <- max(H)-branching.times(tt)
+
+## get the states at each event
+
+ss <-setNames(as.factor(names(tt$edge.length)), tt$edge[ , 2])
+
+## create a matrix to count lineages
+
+lineages <- matrix(0, length(h), length(levels(as.factor(map.spp))),
+                   dimnames = list(names(h), levels(as.factor(map.spp))))
+
+## count them
+
+for(i in 1:length(h)){
+    ii <- intersect(which(h[i]>H[ , 1]), which(h[i]<=H[ , 2]))
+    lineages[i,] <- summary(ss[ii])
+}
+
+## sort by event
+
+ii <- order(h)
+times <- h[ii]
+lineages <- lineages[ii, ]
+
+
+```
+
+
+<br><br>
+
+### MuHISSE framework.
+
+
+
+```{r, eval = FALSE}
+
+
+pruned.tree <- force.ultrametric(pruned.tree)
+is.ultrametric(pruned.tree)
+
+## set up MuHISSE model
+## multiHiSSE allows multiple states (0, 1, ..., N) and hidden states (A, B, ...)
+## For 3 states (0,1,2) and 2 hidden states (A,B), the states are:
+## 0A, 1A, 2A, 0B, 1B, 2B
+
+pruned.data$Foraging.mode <- as.character(pruned.data$Foraging.mode)
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 'active'] <- 0
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 'plastic'] <- 1
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 'sit-and-wait'] <- 2
+
+## recode into two binary columns
+
+pruned.data$Char1 <- ifelse(pruned.data$Foraging.mode == 2, 1, 0)
+pruned.data$Char2 <- ifelse(pruned.data$Foraging.mode == 1, 1, 0)
+
+## Format exactly for MuHiSSE
+## MuHiSSE requires: Column 1 = Taxa, Column 2 = Character 1,
+## Column 3 = Character 2
+
+muhisse_data <- pruned.data[ , c("Species", "Char1", "Char2")]
+head(muhisse_data)
+
+## create a transition matrix for 3 states and 2 hidden states
+## this creates a "full" model where all transitions are possible.
+
+
+## SAMPLING FRACTIONS (f)
+## Relative global proportion of species sampled per state combination.
+## If you have complete sampling, set valid states to 1 and dropped states to 0.
+
+f <- c(as.numeric(tapply(X = pruned.data$Species,
+                                  INDEX = list(pruned.data$Foraging.mode),
+                         length)/11989), 0)
+
+## DEFINE TRANSITION MATRICES
+## Matrix FOR MODELS WITHOUT HIDDEN STATES (4 states: 00, 01, 10, 11)
+
+trans.rates.no.hidden <- TransMatMakerMuHiSSE(hidden.traits = 0)
+trans.rates.no.hidden <- ParDrop(trans.rates.no.hidden, 4) # Drop 11
+
+## Matrix FOR MODELS WITH HIDDEN STATES (8 states: 00A..11A, 00B..11B)
+
+trans.rates.hidden <- TransMatMakerMuHiSSE(hidden.traits = 1)
+trans.rates.hidden <- ParDrop(trans.rates.hidden, c(4, 8)) # Drop 11A and 11B
+
+
+## Prerequisites from previous steps
+## tree object 'phy' 
+## recoded 3-column data frame 'muhisse_data' (Species, Char1, Char2)
+
+muhisse_data <- muhisse_data[pruned.tree$tip.label, ]
+data.frame(tree = pruned.tree$tip.label[1:10],
+           data = rownames(muhisse_data)[1:10])
+
+## Run models
+## Ensure your tree tips exactly match the 'Species' column in your data frame
+
+
+## Parameter vectors: single rate for all valid states
+
+turnover_null <- c(1, 1, 1, 0)
+eps_null      <- c(1, 1, 1, 0)
+
+fit_null <- MuHiSSE(
+  phy = pruned.tree, 
+  data = muhisse_data, 
+  f = f, 
+  turnover = turnover_null, 
+  eps = eps_null, 
+  hidden.states = FALSE, 
+  trans.rate = trans.rates.no.hidden
+)
+
+save(fit_null,
+     file = "/data/fit_null_muhisse.RData")
+
+
+## Parameter vectors: distinct rates for 00, 01, 10; set B states to 0 (or match A)
+turnover_char <- c(1, 2, 3, 0)
+eps_char      <- c(1, 2, 3, 0)
+
+fit_char_dep <- MuHiSSE(
+  phy = pruned.tree, 
+  data = muhisse_data, 
+  f = f, 
+  turnover = turnover_char, 
+  eps = eps_char, 
+  hidden.states = FALSE, 
+  trans.rate = trans.rates.no.hidden
+)
+
+save(fit_char_dep,
+     file = "/data/fit_char_dep_muhisse.RData")
+
+## Parameter vectors: Rate 1 for all A states; Rate 2 for all B states
+turnover_cid <- c(1, 1, 1, 0, 2, 2, 2, 0)
+eps_cid      <- c(1, 1, 1, 0, 2, 2, 2, 0)
+
+fit_hidden_only <- MuHiSSE(
+  phy = pruned.tree, 
+  data = muhisse_data, 
+  f = f, 
+  turnover = turnover_cid, 
+  eps = eps_cid, 
+  hidden.states = TRUE, 
+  trans.rate = trans.rates.hidden
+)
+
+
+save(fit_hidden_only,
+     file = "/data/fit_hidden_only_muhisse.RData")
+
+## Parameter vectors: 6 distinct parameters for 00A, 01A, 10A, 00B, 01B, 10B
+
+turnover_full <- c(1, 2, 3, 0, 4, 5, 6, 0)
+eps_full      <- c(1, 2, 3, 0, 4, 5, 6, 0)
+
+fit_full <- MuHiSSE(
+  phy = pruned.tree, 
+  data = muhisse_data, 
+  f = f, 
+  turnover = turnover_full, 
+  eps = eps_full, 
+  hidden.states = TRUE, 
+  trans.rate = trans.rates.hidden
+)
+
+
+save(fit_full,
+     file = "/data/fit_3state_muhisse.RData")
+
+## Based on summary(fit_null) output,
+## hisse / MuHiSSE objects store the number
+## of estimated parameters inside $index.par
+## (the parameter mapping matrix) rather than
+## a single np or param.count scalar.
+
+## In these objects, the total number of
+## free parameters estimated during optimization
+## corresponds to max(x$index.par, na.rm = TRUE).
+
+
+## Collect model objects
+
+models <- list(
+  Null        = fit_null,
+  Char_Dep    = fit_char_dep,
+  Hidden_Only = fit_hidden_only,
+  Full        = fit_full
+)
+
+## Extract values using max(index.par) for parameter counts
+
+model_names <- names(models)
+logliks     <- sapply(models, function(x) x$loglik)
+k_params    <- sapply(models, function(x) max(x$index.par, na.rm = TRUE))
+aicc_vals   <- sapply(models, function(x) x$AICc)
+
+## Construct comparison table
+
+results <- data.frame(
+  Model  = model_names,
+  logLik = logliks,
+  k      = k_params,
+  AICc   = aicc_vals,
+  stringsAsFactors = FALSE
+)
+
+## Calculate Delta AICc & Akaike Weights (w_i)
+
+results$delta_AICc <- results$AICc - min(results$AICc)
+rel_liks           <- exp(-0.5 * results$delta_AICc)
+results$akaike_weight <- rel_liks / sum(rel_liks)
+
+## Sort table by best fit (lowest AICc)
+
+results <- results[order(results$AICc), ]
+rownames(results) <- NULL
+
+print(results)
+
+save(results,
+     file = "/data/result_models_muhisse.RData")
+
+```
+
+
+<br><br>
+
+### Table 1. Contrast of parameters estimated by the most likely model, according to the information-theoretic criteria of selection.
+
+
+```{r}
+
+load("data/result_models_muhisse.RData")
+
+print(results)
+
+```
+
+```{r, include = FALSE, eval = FALSE}
+
+load("data/fit_3state_muhisse.RData")
+
+
+## Review Results
+## Check parameter estimates and overall model fit
+
+print(fit_3state_muhisse)
+print(fit_3state_muhisse$AICc)
+
+recon_muhisse <- MarginReconMuHiSSE(
+  phy = fit_3state_muhisse$phy, 
+  data = fit_3state_muhisse$data, 
+  f = fit_3state_muhisse$f, 
+  pars = fit_3state_muhisse$solution, 
+  hidden.states = 1,                 
+  condition.on.survival = TRUE,
+  n.cores = 4 # Adjust based on your available computer cores
+)
+
+
+```
+
+```{r, eval = FALSE}
+
+load("data/recon_muhisse.RData")
+
+recon_muhisse$rates.mat
+
+## Extract the active net diversification rates
+## (Filtering out the zeroed-out placeholder columns from C through H)
+
+states <- c("(00A)", "(01A)", "(10A)", "(00B)", "(01B)", "(10B)")
+model_div.rates   <- recon_muhisse$rates.mat["net.div", states]
+model_spec   <- recon_muhisse$rates.mat["speciation", states]
+
+# Clean up labels for a publication-ready X-axis (removes parentheses)
+clean_labels.div.rates <- gsub("[() ]", "", names(model_div.rates))
+clean_labels.spec <- gsub("[() ]", "", names(model_spec))
+
+```
+
+<br><br>
+
+### Plotting results of the ancestral state reconstruction and the MuHISSE model.
+
+
+```{r, eval = FALSE}
+
+## plotting arc phylogeny for visualization
+
+layout(matrix(c(1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1,
+                2, 2, 2, 3, 3, 3,
+                2, 2, 2, 3, 3, 3,
+                2, 2, 2, 3, 3, 3), nrow = 9, ncol = 6, byrow = TRUE))
+
+
+cols <- setNames(c('#39568CFF', 'green4', '#DCE319FF'),
+                 levels(as.factor(map.spp)))
+
+arc_height <- 0.5
+h <- max(nodeHeights(pruned.tree))
+plotSimmap(lizard.maps.sym[[1]], colors = cols,
+           type = "arc", lwd = 1, ftype = "off",
+           arc_height = 0.5, ylim = c(-0.1*h, 1.1*(1+arc_height)*h),
+           mar = c(5, 4, 2, 3.2))
+
+labs <- seq(0, h, by = 35)
+draw.arc(0, 0, radius = h-labs[2:length(labs)]+0.5*h,
+         angle1 = , angle2 = pi, col = make.transparent("blue",0.2),
+         lty = "dotted")
+
+axis(1, pos = -3.5, at = h-seq(0, h, by = 35)+0.5*h,
+     labels = seq(0, h, by = 35), cex.axis = 0.5, padj = -2.5)
+axis(1, pos = -3.5, at = -h+seq(0, h, by = 35)-0.5*h,
+     labels = seq(0, h, by = 35), cex.axis = 0.5, padj = -2.5)
+Arrows(290, 55, 302, 43, col = 'red', arr.length = 0.1)
+text(285, 65, 'G', col = 'red', font = 2)
+Arrows(-60, 300, -52, 290, col = 'red', arr.length = 0.1)
+text(-65, 310, 'I', col = 'red', font = 2, family = 'Times New Roman')
+text(-300, -40, "Time (mya)", font = 3)
+text(300, -40, "Time (mya)", font = 3)
+
+legend('topleft', levels(as.factor(map.spp)), bty = "n",
+       fill = c('#39568CFF', 'green4', '#DCE319FF'))
+
+
+
+## overlaying raster images
+
+gek.img <-readPNG('imgs/gecko.png', native = TRUE)
+rasterImage(gek.img, 445, 110, 475, 85)
+sci.img <-readPNG('imgs/skink.png', native = TRUE)
+rasterImage(sci.img, 325, 360, 365, 290)
+tegu.img <-readPNG('imgs/tegu.png', native = TRUE)
+rasterImage(tegu.img, 205, 375, 275, 450)
+var.img <-readPNG('imgs/komodo.png', native = TRUE)
+rasterImage(var.img, 10, 450, 130, 495)
+igu.img <- readPNG('imgs/clamy.png', native = TRUE)
+rasterImage(igu.img, -170, 470, -120, 435)
+anole.img <- readPNG('imgs/anole.png', native = TRUE)
+rasterImage(anole.img, -350, 360, -310, 320)
+boa.img <- readPNG('imgs/boa.png', native = TRUE)
+rasterImage(boa.img, -430, 220, -350, 320)
+col.img <- readPNG('imgs/colubrid.png', native = TRUE)
+rasterImage(col.img, -490, 90, -430, 180)
+
+
+mtext('A', at = -550, side = 3, line = 0.5)
+
+
+## Create a clean, formal parameter plot using base R graphics
+
+## Generate a barplot representing the exact maximum likelihood estimates
+
+par(mar = c(4, 5, 0.5, 2))
+
+mp <- barplot(
+  model_spec,
+  names.arg = clean_labels.spec,
+  col = alpha(cols, 0.8),
+  angle = 45,
+  las = 2,
+  ylab = "",
+  xlab = "",
+  ylim = c(min(model_spec), max(model_spec) + 0.1),
+  axes = FALSE,
+  xaxt = "n",
+  border = FALSE
+)
+
+grid()
+par(new = TRUE)
+
+barplot(
+  model_spec,
+  names.arg = clean_labels.spec,
+  col = cols,
+  density = c(NA, NA, NA, 30, 30, 30), # Adds shading lines to visually distinguish Environment B
+  angle = 45,
+  las = 2,
+  ylab = expression(paste("Speciation rate")~(mu)),
+  xlab = "",
+  ylim = c(min(model_spec), max(model_spec) + 0.1),
+  xaxt = "n",
+  border = FALSE
+)
+
+axis(1, at = mp, c("active-A", "plastic-A", "sit-and-wait-A",
+                   "active-B", "plastic-B", "sit-and-wait-B"), cex.axis = 0.6)
+
+box()
+
+mtext('B', at = -1.5, line = 1.2, las = 1)
+
+
+## Create a clean, formal parameter plot using base R graphics
+
+## Generate a barplot representing the exact maximum likelihood estimates
+
+par(mar = c(4, 5, 0.5, 2))
+
+mp <- barplot(
+  model_div.rates,
+  names.arg = clean_labels.div.rates,
+  col = alpha(cols, 0.8),
+  angle = 45,
+  las = 2,
+  ylab = "",
+  xlab = "",
+  ylim = c(min(model_div.rates) - 0.1, max(model_div.rates) + 0.1),
+  axes = FALSE,
+  xaxt = "n",
+  border = FALSE,
+)
+
+grid()
+par(new = TRUE)
+
+barplot(
+  model_div.rates,
+  names.arg = clean_labels.div.rates,
+  col = cols,
+  density = c(NA, NA, NA, 30, 30, 30), # Adds shading lines to visually distinguish Environment B
+  angle = 45,
+  las = 2,
+  ylab = expression(paste("Net diversification rate")~(r)),
+  xlab = "",
+  ylim = c(min(model_div.rates) - 0.1, max(model_div.rates) + 0.1),
+  xaxt = "n",
+  border = FALSE
+)
+
+axis(1, at = mp, c("active-A", "plastic-A", "sit-and-wait-A",
+                   "active-B", "plastic-B", "sit-and-wait-B"), cex.axis = 0.6)
+
+box()
+
+# Add a clean baseline line at y = 0
+abline(h = 0, col = "black", lty = 2)
+
+mtext('C', at = -1.5, line = 1.2, las = 1)
+
+```
+
+![Figure 1.  A) Random sample of $1\times 10^5$ simulated character maps depicting the evolution of foraging behaviors among 997 reptile species.  Clades where major transitions have occurred are indicated as follows: G = Gekkota, I = Iguania.  B) Comparison of speciation rates between clades as expected by a MuHISSE model of diversification. C) Net diversification between clades as expected by a MuHISSE model of diversification.](imgs/figure2_revised.png)
+
+
+
+<br><br>
+
+### Filtering and transforming ecological and trait data.
+
+
+```{r}
+
+merg.data <- as.data.frame(merg.data)
+merg.data$Species <- gsub(' ', '_', as.character(merg.data$Species))
+rownames(merg.data) <- merg.data$Species
+check <- name.check(lizard.tree, merg.data)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+pruned.tree.mrg <- drop.tip(lizard.tree, rm_phy)
+
+pruned.data.mrg <- subset(merg.data,
+                          subset = rownames(merg.data) %in% pruned.tree.mrg$tip,
+                          select = names(merg.data))
+name.check(pruned.tree.mrg, pruned.data.mrg)
+
+pruned.data.mrg$rep.output <- (pruned.data.mrg$Mean.number.of.offspring.per.litter.or.number.of.eggs.per.clutch)*(pruned.data.mrg$Number.of.litters.or.clutches.produced.per.year)
+
+pruned.data.mrg$lifetime.rep.output <- (pruned.data.mrg$Mean.number.of.offspring.per.litter.or.number.of.eggs.per.clutch)*(pruned.data.mrg$Number.of.litters.or.clutches.produced.per.year)*(pruned.data.mrg$Maximum.Longevity..years.)
+
+str(pruned.data.mrg)
+
+```
+
+
+
+```{r}
+
+layout(matrix(c(0, 0, 0, 0,
+                1, 1, 2, 2,
+                1, 1, 2, 2,
+                0, 0, 0, 0), nrow = 4,
+              ncol = 4, byrow = TRUE))
+
+hist(na.omit(pruned.data.mrg$Maximum.body.mass..g.),
+     main = '', las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(pruned.data.mrg$Maximum.body.mass..g.),
+     main = '', las = 1, xlab = expression('Body mass'~(g)))
+box()
+
+hist(na.omit(log10(pruned.data.mrg$Maximum.body.mass..g.)+1),
+     main = '', las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(log10(pruned.data.mrg$Maximum.body.mass..g.)+1),
+     main = '', las = 1, xlab = expression('Body mass'~log[10]+1~(g)))
+box()
+
+## transforming the data
+
+pruned.data.mrg$Maximum.body.mass..g. <- log10(pruned.data.mrg$Maximum.body.mass..g.)+1
+
+
+
+layout(matrix(c(0, 0, 0, 0,
+                1, 1, 2, 2,
+                1, 1, 2, 2,
+                0, 0, 0, 0), nrow = 4,
+              ncol = 4, byrow = TRUE))
+
+hist(na.omit(pruned.data.mrg$Mean.Tb), main = '',
+     las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(pruned.data.mrg$Mean.Tb), main = '',
+     las = 1, xlab = expression('Mean body temperature'~('\u00B0C')))
+box()
+
+hist(na.omit(log10(pruned.data.mrg$Mean.Tb)), main = '',
+     las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(log10(pruned.data.mrg$Mean.Tb)),
+     main = '', las = 1,
+     xlab = expression('Mean body temperature'~log[10]~('\u00B0C')))
+box()
+
+
+
+layout(matrix(c(0, 0, 0, 0,
+                1, 1, 2, 2,
+                1, 1, 2, 2,
+                0, 0, 0, 0), nrow = 4,
+              ncol = 4, byrow = TRUE))
+
+hist(na.omit(pruned.data.mrg$area),
+     main = '', las = 1, border = 'white',
+     col = 'white', axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(pruned.data.mrg$area), main = '',
+     las = 1, xlab = expression('Area of geographic range'~(km^2)))
+box()
+
+hist(na.omit(log10(pruned.data.mrg$area)),
+     main = '', las = 1, border = 'white',
+     col = 'white', axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(log10(pruned.data.mrg$area)),
+     main = '', las = 1,
+     xlab = expression('Area of geographic range'~log[10]~(km^2)))
+box()
+
+## transforming data
+
+pruned.data.mrg$area <- log10(pruned.data.mrg$area)
+
+layout(matrix(c(0, 0, 0, 0,
+                1, 1, 2, 2,
+                1, 1, 2, 2,
+                0, 0, 0, 0), nrow = 4,
+              ncol = 4, byrow = TRUE))
+
+hist(na.omit(pruned.data.mrg$rep.output),
+     main = '', las = 1, border = 'white',
+     col = 'white', axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(pruned.data.mrg$rep.output),
+     main = '', las = 1,
+     xlab = expression('Annual reproductive output'))
+box()
+
+hist(na.omit(log10(pruned.data.mrg$rep.output)),
+     main = '', las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(log10(pruned.data.mrg$rep.output)),
+     main = '', las = 1, xlab = expression('Annual reproductive output'))
+box()
+
+## transforming data
+
+pruned.data.mrg$rep.output <- log10(pruned.data.mrg$rep.output)
+
+
+layout(matrix(c(0, 0, 0, 0,
+                1, 1, 2, 2,
+                1, 1, 2, 2,
+                0, 0, 0, 0), nrow = 4,
+              ncol = 4, byrow = TRUE))
+
+hist(na.omit(pruned.data.mrg$lifetime.rep.output),
+     main = '', las = 1, border = 'white',
+     col = 'white', axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(pruned.data.mrg$lifetime.rep.output),
+     main = '', las = 1,
+     xlab = expression('Lifetime reproductive output'))
+box()
+
+hist(na.omit(log10(pruned.data.mrg$lifetime.rep.output)),
+     main = '', las = 1, border = 'white', col = 'white',
+     axes = FALSE, xlab = '', ylab = '')
+grid()
+par(new = TRUE)
+hist(na.omit(log10(pruned.data.mrg$lifetime.rep.output)),
+     main = '', las = 1, xlab = expression('Lifetime reproductive output'))
+box()
+
+## transforming data
+
+pruned.data.mrg$lifetime.rep.output <- log10(pruned.data.mrg$lifetime.rep.output)
+
+
+names(pruned.data.mrg)[c(14, 26, 29, 30, 31)] <- c(expression('Maximum body mass'),
+                                               expression('Mean body temperature'),
+                                               expression('Area of geographic range'),
+                                               'Annual reproductive \n output',
+                                               'Lifetime reproductive \n output')
+
+tapply(X = pruned.data.mrg$'Maximum body mass',
+       INDEX = list(pruned.data.mrg$Foraging.mode),
+       FUN = function(X) length(na.omit(X)))
+
+tapply(X = pruned.data.mrg$'Mean body temperature',
+       INDEX = list(pruned.data.mrg$Foraging.mode),
+       FUN = function(X) length(na.omit(X)))
+
+tapply(X = pruned.data.mrg$'Area of geographic range',
+       INDEX = list(pruned.data.mrg$Foraging.mode),
+       FUN = function(X) length(na.omit(X)))
+
+tapply(X = pruned.data.mrg$'Annual reproductive \n output',
+       INDEX = list(pruned.data.mrg$Foraging.mode),
+       FUN = function(X) length(na.omit(X)))
+
+tapply(X = pruned.data.mrg$'Lifetime reproductive \n output',
+       INDEX = list(pruned.data.mrg$Foraging.mode),
+       FUN = function(X) length(na.omit(X)))
+
+
+## filtering data by body mass and geographic range
+
+mass.data <- pruned.data.mrg[!is.na(pruned.data.mrg$'Maximum body mass'), ]
+range.data <- pruned.data.mrg[!is.na(pruned.data.mrg$'Area of geographic range'), ]
+
+mass.range <- mass.data[mass.data$Species %in% range.data$Species, ]
+rownames(mass.range) <- mass.range$Species
+
+
+check <- name.check(lizard.tree, mass.range)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+tree.mass.range <- drop.tip(lizard.tree, rm_phy)
+
+pruned.mass.range <- subset(mass.range,
+                            subset = rownames(mass.range) %in% tree.mass.range$tip,
+                            select = names(mass.range))
+name.check(tree.mass.range, pruned.mass.range)
+colnames(pruned.mass.range)[14] <- "body.mass"
+head(pruned.mass.range[c(12, 14, 29)])
+
+pruned.mass.range$Species <- as.factor(pruned.mass.range$Species)
+pruned.mass.range$Foraging.mode <- as.factor(pruned.mass.range$Foraging.mode)
+names(pruned.mass.range)[29] <- 'range'
+
+```
+
+<br><br>
+
+### Modeling lifetime reproductive output as a function of foraging behavior and range size.
+
+
+```{r}
+
+## setting up the data for modeling the reproductive output
+
+rep.data <- pruned.data.mrg[!is.na(pruned.data.mrg$'Annual reproductive \n output'), ]
+
+
+check <- name.check(lizard.tree, rep.data)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+tree.rep <- drop.tip(lizard.tree, rm_phy)
+
+data.rep.out <- subset(rep.data,
+                      subset = rownames(rep.data) %in% tree.rep$tip,
+                      select = names(rep.data))
+name.check(tree.rep, data.rep.out)
+names(data.rep.out)[30] <- 'repro.output'
+names(data.rep.out)[14] <- 'body.mass'
+names(data.rep.out)[29] <- 'range'
+head(data.rep.out[ , c(12, 14, 29, 30)])
+
+## setting up the data for modeling the lifetime reproductive output
+
+lifetime.rep.data <- pruned.data.mrg[!is.na(pruned.data.mrg$"Lifetime reproductive \n output"), ]
+
+
+check <- name.check(lizard.tree, lifetime.rep.data)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+tree.life.rep <- drop.tip(lizard.tree, rm_phy)
+
+data.lifetime.rep.out <- subset(lifetime.rep.data,
+                      subset = rownames(lifetime.rep.data) %in% tree.life.rep$tip,
+                      select = names(lifetime.rep.data))
+name.check(tree.life.rep, data.lifetime.rep.out)
+names(data.lifetime.rep.out)[31] <- 'lifetime.repro.output'
+names(data.lifetime.rep.out)[14] <- 'body.mass'
+names(data.lifetime.rep.out)[29] <- 'range'
+head(data.lifetime.rep.out[ , c(12, 14, 29, 31)])
+
+
+data.lifetime.rep.out$corr.lifetime.repro.output <- residuals(lm(lifetime.repro.output ~ body.mass,
+                                                                 data = data.lifetime.rep.out))
+head(data.lifetime.rep.out[ , c(12, 14, 29, 31, 32)])
+
+
+## fitting models with corrected lifetime reproductive output
+
+corr.lifetime.repro.model1 <- gls(corr.lifetime.repro.output ~ Foraging.mode*range,
+                     correlation =
+                         corBrownian(phy = tree.life.rep,
+                                     form = ~Species),
+                     data = data.lifetime.rep.out, method = "ML")
+
+
+corr.lifetime.repro.model2 <- gls(corr.lifetime.repro.output ~ Foraging.mode + range,
+                     correlation =
+                         corBrownian(phy = tree.life.rep,
+                                     form = ~Species),
+                     data = data.lifetime.rep.out, method = "ML")
+
+
+corr.lifetime.repro.model3 <- gls(corr.lifetime.repro.output ~ Foraging.mode,
+                     correlation =
+                         corBrownian(phy = tree.life.rep,
+                                     form = ~Species),
+                     data = data.lifetime.rep.out, method = "ML")
+
+corr.lifetime.repro.model4 <- gls(corr.lifetime.repro.output ~ range,
+                     correlation =
+                         corBrownian(phy = tree.life.rep,
+                                     form = ~Species),
+                     data = data.lifetime.rep.out, method = "ML")
+
+
+corr.lifetime.repro.models <- anova(corr.lifetime.repro.model1, corr.lifetime.repro.model2,
+                               corr.lifetime.repro.model3, corr.lifetime.repro.model4)
+
+```
+
+
+<br><br>
+
+### Most likely model.
+
+
+```{r}
+
+round(aicw(setNames(corr.lifetime.repro.models$AIC,
+              rownames(corr.lifetime.repro.models))), 3)
+
+summary(corr.lifetime.repro.model2)
+anova(corr.lifetime.repro.model2)
+
+```
+
+<br><br>
+
+### Plotting results of the model.
+
+
+```{r, eval = FALSE}
+
+## plotting results of the model of corrected lifetime reproductive output
+
+cols <- c('#39568CFF', 'green4', '#DCE319FF')
+
+dim(data.lifetime.rep.out)
+pred.mod <- data.frame(range = seq(min(data.lifetime.rep.out$range),
+                                   max(data.lifetime.rep.out$range), len = 284),
+                       Foraging.mode = data.lifetime.rep.out$Foraging.mode,
+                       row.names = rownames(data.lifetime.rep.out))
+pred.mod$corr.lifetime.rep.out <- predict(corr.lifetime.repro.model2, pred.mod,
+                            type = 'response', se = TRUE)$fit
+pred.mod$se <- predict(corr.lifetime.repro.model2, pred.mod,
+                       type = 'response', se = TRUE)$se.fit
+head(pred.mod)
+
+active <- pred.mod[pred.mod$Foraging.mode == 'active', ]
+plastic <- pred.mod[pred.mod$Foraging.mode == 'plastic', ]
+sit.and.wait <- pred.mod[pred.mod$Foraging.mode == 'sit-and-wait', ]
+
+
+##png('./imgs/figure4_revised.png', width = 7, height = 7, units = 'in',
+##    res = 360)
+##pdf('./imgs/figuer3.pdf')
+
+
+layout(matrix(c(0, 1, 1, 0,
+                0, 1, 1, 0,
+                0, 2, 2, 0,
+                0, 2, 2, 0), nrow = 4, ncol = 4, byrow = TRUE))
+
+
+##par(mar = c(4, 6.5, 0.5, 2))
+
+plot(NA, xlim = range(times), ylim = c(0, max(log1p(lineages))),
+     ylab = expression("Number of lineages"~(log[1+p])), bty = "n", las = 1,
+     xlab = "Time (mya)", axes = FALSE, cex.lab = 1)
+grid()
+
+## add lineages through time for each type
+
+lines(times, log1p(lineages[ , 1]), type = "s",
+      lwd = 3, col = '#39568CFF')
+lines(times, log1p(lineages[ , 2]), type = "s",
+      col = 'green4', lwd = 3)
+lines(times, log1p(lineages[ , 3]), type = "s",
+      col = '#DCE319FF', lwd = 4)
+
+legend("topleft", levels(as.factor(map.spp)),
+       pch = 22, pt.bg = c('#39568CFF', 'green4', '#DCE319FF'),
+       pt.cex = 1.2 , cex = .8, bty = "n")
+
+axis(1, at = round(seq(0, max(nodeHeights(lizard.maps.sym[[idx]])),
+                       length.out = 4), 0),
+     label = round(seq(max(nodeHeights(lizard.maps.sym[[idx]])), 0,
+                       length.out = 4), 0), cex.axis = 0.8, cex.lab = .9)
+axis(2, las = 1, cex.axis = 0.7)
+mtext('A', side = 2, at = 7, las = 2, line = 3.2)
+box()
+
+
+par(mgp = c(2.3, 1, 0))
+
+plot(corr.lifetime.repro.output ~ range, data = data.lifetime.rep.out,
+     pch = 21,
+     bg = cols[as.numeric(as.factor(data.lifetime.rep.out$Foraging.mode))],
+     las = 1, xaxt = 'n', yaxt = 'n', xlab = '', ylab = '',
+     type = 'n', axes = FALSE)
+
+grid(nx = NULL, ny = NULL, col = "lightgray", lwd = 1)
+par(new = TRUE)
+
+plot(corr.lifetime.repro.output ~ range, data = data.lifetime.rep.out,
+     pch = 21,
+     bg = cols[as.numeric(as.factor(data.lifetime.rep.out$Foraging.mode))],
+     col = 'black', las = 1, xlab = expression("Range area"~log[10]~(Km^2)),
+     ylab = "clutch size x clutches per year x longevity \n (log10)",
+     type = 'p', cex.axis = .9, cex.lab = 1)
+
+lines(active$corr.lifetime.rep.out ~ active$range,
+      data = active, lwd = 2.5, col = '#39568CFF')
+
+lines(plastic$corr.lifetime.rep.out ~ plastic$range,
+      data = plastic, lwd = 2.5, col = 'green4')
+
+lines(sit.and.wait$corr.lifetime.rep.out ~ sit.and.wait$range,
+      data = sit.and.wait, lwd = 2.5, col = '#DCE319FF')
+
+legend('topleft',
+       legend = c('active', 'plastic',
+                  'sit-and-wait'), pch = 21,
+       pt.bg = c('#39568CFF', 'green4', '#DCE319FF'),
+       col = c('#39568CFF', 'green4', '#DCE319FF'), lwd = 1,
+       bty = 'n', cex = 0.8)
+mtext('B', side = 2, at = 1.3, line = 3.4, las = 2)
+
+
+```
+
+![Figure 2. A) Lineage-through-time plot illustrating the accumulation of lineages within clades defined by the foraging behavior of species. B) Relationship between the lifetime reproductive output of species as a function of their geographic range sizes and foraging behaviors. Dots represent species.](imgs/figure4_revised.png)
+
+
+
+<br><br>
+
+### Modeling lifetime reproductive output as a function of foraging behavior and heterozygosity.
+
+
+```{r}
+
+
+## Heterozygosity
+
+He.data <- read.table("data/merged_He_data.txt", header = TRUE, sep = "")
+str(He.data)
+
+He.data$Foraging.mode[He.data$species == "Anolis_brevirostris"] <- "sit-and-wait"
+He.data$Foraging.mode[He.data$species == "Anolis_fuscoauratus"] <- "sit-and-wait"
+He.data$Foraging.mode[He.data$species == "Anolis_krugi"] <- "sit-and-wait"
+
+He.data <- He.data[!He.data$species == "Cerastes_cerastes", ]
+He.data <- He.data[!He.data$species == "Thamnophis_sirtalis", ]
+He.data <- He.data[!He.data$species == "Arizona_elegans", ]
+He.data <- He.data[!He.data$species == "Lampropeltis_getula", ]
+
+He.data <- He.data[He.data$N_SITES >= 100, ]
+He.data$N_HET <- He.data$N_SITES - He.data$O.HOM.
+He.data$He <- He.data$N_HET/He.data$N_SITES
+
+He.species <- aggregate(He.data[c(9, 4)],
+                        list(He.data$Foraging.mode, He.data$species), mean)
+colnames(He.species)[1:2] <- c("Foraging.mode", "species")
+rownames(He.species) <- He.species$species
+##He.species
+
+## prunning the tree
+
+check <- name.check(lizard.tree, He.species)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+pruned.tree <- drop.tip(lizard.tree, rm_phy)
+
+pruned.he <- subset(He.species,
+                      subset = rownames(He.species) %in% pruned.tree$tip,
+                      select = names(He.species))
+name.check(pruned.tree, pruned.he)
+He <- setNames(pruned.he$He, rownames(pruned.he))
+
+
+active <- pruned.he$species[pruned.he$Foraging.mode == "active"]
+plastic <- pruned.he$species[pruned.he$Foraging.mode == "plastic"]
+sit.and.wait <- pruned.he$species[pruned.he$Foraging.mode == "sit-and-wait"]
+
+## paint the edges
+
+painted.tree1 <- paintBranches(pruned.tree, edge = sapply(sit.and.wait, match, pruned.tree$tip.label),
+                              state = "sit-and-wait", anc.state = "active")
+painted.tree2 <- paintBranches(painted.tree1, 
+                               edge = sapply(plastic, match, painted.tree1$tip.label),
+                               state = "plastic")
+final.tree <- paintBranches(painted.tree2, 
+                            edge = sapply(active, match, painted.tree2$tip.label),
+                            state = "active")
+
+## Modeling heterozygosity
+
+
+He.data <- read.table("data/merged_He_data.txt", header = TRUE, sep = "")
+str(He.data)
+
+He.data$Foraging.mode[He.data$species == "Anolis_brevirostris"] <- "sit-and-wait"
+He.data$Foraging.mode[He.data$species == "Anolis_fuscoauratus"] <- "sit-and-wait"
+He.data$Foraging.mode[He.data$species == "Anolis_krugi"] <- "sit-and-wait"
+
+He.data <- He.data[!He.data$species == "Cerastes_cerastes", ]
+He.data <- He.data[!He.data$species == "Thamnophis_sirtalis", ]
+He.data <- He.data[!He.data$species == "Arizona_elegans", ]
+He.data <- He.data[!He.data$species == "Lampropeltis_getula", ]
+
+He.data <- He.data[He.data$N_SITES >= 100, ]
+He.data$N_HET <- He.data$N_SITES - He.data$O.HOM.
+He.data$He <- He.data$N_HET/He.data$N_SITES
+
+He.species <- aggregate(He.data[c(9, 4)],
+                        list(He.data$Foraging.mode, He.data$species), mean)
+colnames(He.species)[1:2] <- c("Foraging.mode", "species")
+rownames(He.species) <- He.species$species
+##He.species
+
+mrg.dat <- pruned.data.mrg[c(1, 14, 29, 31)]
+colnames(mrg.dat)[1] <- "species"
+
+mod.he <- merge(He.species, mrg.dat, by = "species")
+colnames(mod.he)[c(5, 6, 7)] <- c("body.mass", "range", "life.repro.output")
+row.names(mod.he) <- mod.he$species
+mod.he$N_SITES <- log10(mod.he$N_SITES)
+mod.he$He_corr <- residuals(gls(He ~ body.mass,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = mod.he, method = "ML"))
+
+mod.he <- mod.he[!is.na(mod.he$life.repro.output), ]
+
+
+## prunning the tree
+
+check <- name.check(lizard.tree, mod.he)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+pruned.tree <- drop.tip(lizard.tree, rm_phy)
+
+pruned.he <- subset(mod.he,
+                      subset = rownames(mod.he) %in% pruned.tree$tip,
+                      select = names(mod.he))
+name.check(pruned.tree, pruned.he)
+He <- setNames(pruned.he$He, rownames(pruned.he))
+
+
+model.he1 <- gls(life.repro.output ~ He*Foraging.mode + N_SITES + range
+                + body.mass,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = pruned.he, method = "ML")
+
+model.he2 <- gls(life.repro.output ~ He + Foraging.mode*range + N_SITES +
+                body.mass,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = pruned.he, method = "ML")
+
+model.he3 <- gls(life.repro.output ~ He + Foraging.mode + range + N_SITES +
+                body.mass,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = pruned.he, method = "ML")
+
+model.he4 <- gls(life.repro.output ~ He + Foraging.mode + N_SITES +
+                body.mass,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = pruned.he, method = "ML")
+
+model.he5 <- gls(life.repro.output ~ He + Foraging.mode + N_SITES +
+                range,
+                 correlation = corBrownian(phy = pruned.tree,
+                                           form = ~species),
+                 data = pruned.he, method = "ML")
+
+model.hes <- anova(model.he1, model.he2,
+                   model.he3, model.he4,
+                   model.he5)
+
+
+```
+
+<br><br>
+
+### Most likely model.
+
+
+```{r}
+
+
+round(aicw(setNames(model.hes$AIC,
+              rownames(model.hes))), 3)
+summary(model.he1)
+anova(model.he1)
+
+
+```
+
+<br><br>
+
+### Plotting results of the model.
+
+
+```{r, eval = FALSE}
+
+
+layout(matrix(c(1, 1, 2, 2,
+                1, 1, 2, 2,
+                2, 2, 2, 2,
+                2, 2, 2, 2,
+                2, 2, 2, 2), ncol = 4, nrow = 5, byrow = TRUE))
+
+
+## Define the continuous shared range for your numeric variables
+he_seq <- seq(min(pruned.he$He), max(pruned.he$He), len = 50) # bumped to 50 for smoother lines
+bm_mean <- mean(pruned.he$body.mass)
+ns_mean <- mean(pruned.he$N_SITES)
+rg_mean <- mean(pruned.he$range)
+modes <- c('active', 'plastic', 'sit-and-wait')
+
+## Use expand.grid to combine every combination of He and Foraging.mode
+## (Note: Holding other covariates at their mean is standard practice
+## for visualizing main effects)
+
+pred.mod <- expand.grid(He = he_seq, Foraging.mode = modes)
+pred.mod$body.mass <- bm_mean
+pred.mod$N_SITES <- ns_mean
+pred.mod$range <- rg_mean
+
+## Run your predictions exactly as you did before
+pred.mod$life.repro.output <- predict(model.he1, pred.mod, type = 'response', se = TRUE)$fit
+pred.mod$se <- predict(model.he1, pred.mod, type = 'response', se = TRUE)$se.fit
+
+## Subset the newly balanced dataset
+active <- pred.mod[pred.mod$Foraging.mode == 'active', ]
+plastic <- pred.mod[pred.mod$Foraging.mode == 'plastic', ]
+sit.and.wait <- pred.mod[pred.mod$Foraging.mode == 'sit-and-wait', ]
+
+cols <- setNames(c("#39568CFF", "green4", "#DCE319FF"),
+                 c("active", "plastic", "sit-and-wait"))
+
+
+par(mar = c(5.8, 4, 0.5, 4.8), mgp = c(2.5, 1, 0))
+
+plot(life.repro.output ~ He, data = pruned.he,
+     pch = 21, bg = cols[pruned.he$Foraging.mode],
+     las = 1, xaxt = 'n', yaxt = 'n', xlab = '', ylab = '',
+     type = 'n', axes = FALSE)
+
+grid(nx = NULL, ny = NULL, col = "lightgray", lwd = 1)
+par(new = TRUE)
+
+plot(life.repro.output ~ He, data = pruned.he,
+     pch = 21, bg = cols[pruned.he$Foraging.mode],
+     col = 'black', las = 1,
+     xlab = expression("Heterozygosity"~(H[e])),
+     ylab = expression(Log[10]~"clutch size x number of clutches x longevity"),
+     type = 'p', cex.lab = 0.8)
+
+lines(active$life.repro.output ~ active$He,
+      data = active, lwd = 2.5, col = '#39568CFF')
+
+lines(plastic$life.repro.output ~ plastic$He,
+      data = plastic, lwd = 2.5, col = 'green4')
+
+lines(sit.and.wait$life.repro.output ~ sit.and.wait$He,
+      data = sit.and.wait, lwd = 2.5, col = '#DCE319FF')
+
+legend('topright',
+       legend = c('active', 'plastic', 'sit-and-wait'),
+       pch = 21, pt.bg = c('#39568CFF', 'green4', '#DCE319FF'),
+       col = c('#39568CFF', 'green4', '#DCE319FF'), lwd = 1,
+       bty = 'n', cex = 0.8)
+
+
+## tree
+
+active <- pruned.he$species[pruned.he$Foraging.mode == "active"]
+plastic <- pruned.he$species[pruned.he$Foraging.mode == "plastic"]
+sit.and.wait <- pruned.he$species[pruned.he$Foraging.mode == "sit-and-wait"]
+
+## paint the edges
+
+painted.tree1 <- paintBranches(pruned.tree, edge = sapply(sit.and.wait, match, pruned.tree$tip.label),
+                              state = "sit-and-wait", anc.state = "active")
+painted.tree2 <- paintBranches(painted.tree1, 
+                               edge = sapply(plastic, match, painted.tree1$tip.label),
+                               state = "plastic")
+final.tree <- paintBranches(painted.tree2, 
+                            edge = sapply(active, match, painted.tree2$tip.label),
+                            state = "active")
+He <- setNames(pruned.he$He, rownames(pruned.he))
+
+par(mar = c(5.1, 4.1, 4.1, 2.1), mgp = c(3, 1, 0))
+plot(final.tree, cols, fsize = 0.8, ftype = "i", lwd = 3, offset = 2.3, mar = c(2, 0, 2, 0))
+legend(x = 0, y = 1, legend = c("active", "plastic", "sit-and-wait"),
+       lwd = 2, bty = "n", col = cols, cex = 0.9, xpd = TRUE)
+
+par(new = TRUE)
+par(mar = c(2, 43.7, 2, 7.6))
+barplot(He[pruned.tree$tip.label], horiz = TRUE, width = 1, space = 0,
+        ylim = c(1, length(pruned.tree$tip.label))-0.5, names = "", las = 2,
+        cex.axis = 0.5, axes = FALSE)
+
+axis(1, at = c(0, 0.12, 0.25), labels = FALSE, line = -0.5)
+text(round(seq(0, max(He), len = 3), 2), par("usr")[3] + 0.7,
+     labels = round(seq(0, max(He), len = 3), 2), srt = 50, pos = 1,
+     xpd = TRUE, cex = 0.5, offset = 1.9)
+
+mtext("Heterozygosity (He)", side = 1, line = 0.8, cex = 0.5, font = 2)
+
+```
+
+![Figure 4. A) Relationship between heterozygosity, lifetime reproductive output, and foraging behavior across a squamate phylogeny.  Although heterozygosity significantly affects lifetime reproductive output among species of reptiles, the scatter in the data suggests that a further evaluation of this trend is needed as more data becomes available.  Dots in the scatter plot represent species.](imgs/figure3_revised.png)
+
+
+<br><br>
+
+### corHMM analysis to examine the evolutionary correlation between foraging and arboreality.
+
+
+```{r, eval = FALSE}
+
+
+## corHMM analysis
+
+
+names(pruned.data)
+head(pruned.data$Microhabitat)
+pruned.data$Microhabitat <- as.character(pruned.data$Microhabitat)
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 3] <- "active"
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 2] <- "plastic"
+pruned.data$Foraging.mode[pruned.data$Foraging.mode == 1] <- "sit-and-wait"
+##pruned.data$Foraging.mode <- as.character(pruned.data$Foraging.mode)
+
+
+## filtering out plastic foragers
+
+data.hab <- pruned.data[pruned.data$Foraging.mode != "plastic", c(1, 6, 12)]
+unique(data.hab$Foraging.mode)
+
+## fliterung out anything that is not arboreal and terrestrial
+
+lev <- c("Arboreal", "Terrestrial")
+data.hab <- data.hab[data.hab$Microhabitat %in% lev, ]
+unique(data.hab$Microhabitat)
+str(data.hab)
+head(data.hab)
+
+## prunning the tree
+
+check <- name.check(lizard.tree, data.hab)
+rm_phy <- check$tree_not_data
+rm_dat <- check$data_not_tree
+pruned.tree <- drop.tip(lizard.tree, rm_phy)
+
+pruned.hab <- subset(data.hab,
+                      subset = rownames(data.hab) %in% pruned.tree$tip,
+                      select = names(data.hab))
+name.check(pruned.tree, pruned.hab)
+
+
+
+## setting up characters for the model
+
+pruned.hab$Foraging.mode[pruned.hab$Foraging.mode == "active"] <- 0
+pruned.hab$Foraging.mode[pruned.hab$Foraging.mode == "sit-and-wait"] <- 1
+
+
+pruned.hab$Microhabitat[pruned.hab$Microhabitat == "Arboreal"] <- 0
+pruned.hab$Microhabitat[pruned.hab$Microhabitat == "Terrestrial"] <- 1
+
+str(pruned.hab)
+
+## fitting the model
+
+HMM_3state_SYM <- corHMM(phy = pruned.tree, data = pruned.hab, rate.cat = 2,
+                     model = "SYM", get.tip.states = TRUE)
+HMM_3state_ER <- corHMM(phy = pruned.tree, data = pruned.hab, rate.cat = 2,
+                        model = "ER", get.tip.states = TRUE)
+HMM_3state_ARD <- corHMM(phy = pruned.tree, data = pruned.hab, rate.cat = 2,
+                     model = "ARD", get.tip.states = TRUE)
+
+HMM_3state_SYM
+c(HMM_3state_SYM$AICc, HMM_3state_ER$AICc, HMM_3state_ARD$AICc)
+
+##plotMKmodel(HMM_3state_SYM, display = "row")
+
+
+## this yields the estimated proportion of tips in each of the 4 states
+colMeans(HMM_3state_ER$tip.states)
+
+prob_values <- colMeans(HMM_3state_ER$tip.states)
+
+## Summing across regimes to get overall physical state percentages
+## State 1 (Active/Arboreal): prob_values[1] + prob_values[5]
+## State 2 (Active/Terrestrial): prob_values[2] + prob_values[6]
+## State 3 (Sit-and-Wait/Arboreal): prob_values[3] + prob_values[7]
+## State 4 (Sit-and-Wait/Terrestrial): prob_values[4] + prob_values[8]
+
+act_arb <- (prob_values[1] + prob_values[5]) * 100
+act_terr <- (prob_values[2] + prob_values[6]) * 100
+saw_arb <- (prob_values[3] + prob_values[7]) * 100
+saw_terr <- (prob_values[4] + prob_values[8]) * 100
+
+## Create matrices formatted for base R's barplot()
+## Matrix A: Stacked proportions (Rows = Microhabitat, Columns = Foraging)
+
+matrix_a <- matrix(
+  c(act_arb, act_terr, saw_arb, saw_terr), 
+  nrow = 2, 
+  dimnames = list(c("arboreal", "terrestrial"), c("active", "sit-and-wait"))
+)
+
+## Matrix B: Grouped regimes (Rows = Regimes, Columns = Combined States)
+matrix_b <- matrix(
+  c(prob_values[1], prob_values[5],  # Active / Arboreal
+    prob_values[2], prob_values[6],  # Active / Terrestrial
+    prob_values[3], prob_values[7],  # Sit-and-Wait / Arboreal
+    prob_values[4], prob_values[8]), # Sit-and-Wait / Terrestrial
+  nrow = 2,
+  dimnames = list(c("regime 1 (fast)", "regime 2 (slow)"), 
+                  c("active\narboreal", "active\nterrestrial", 
+                    "sit-and-wait\narboreal", "sit-and-wait\nterrestrial"))
+) * 100 ## Convert to percentages
+
+## Plotting setup (2-panel vertical layout)
+
+## Set up a high-resolution export (Uncomment to save directly as TIFF)
+## tiff("foraging_habitat_association_baseR.tiff", width = 7, height = 9, 
+##      units = "in", res = 300, compression = "lzw")
+
+## Configure a 2-row, 1-column layout with clean margins
+##par(mfrow = c(2, 1), mar = c(5, 5, 4, 10), xpd = TRUE, las = 1)
+
+## Color palettes (Color-blind friendly & elegant)
+colors_a <- c("#2D708EFF", "#FDE725FF") # Blue for Arboreal, Yellow for Terrestrial
+colors_b <- c("#85D4E3", "#F4B5BD")     # Muted Teal and Rose for Regimes
+
+
+##png('./imgs/figure5.png', width = 7, height = 7, units = 'in',
+##    res = 360)
+
+
+layout(matrix(c(0, 1, 1, 0,
+                0, 1, 1, 0,
+                0, 2, 2, 0,
+                0, 2, 2, 0), nrow = 4, ncol = 4, byrow = TRUE))
+
+## Panel A: Overall Joint Probabilities (Stacked Bar)
+
+
+bp_a <- barplot(
+  matrix_a, 
+  col = "white", 
+  border = "white",
+  width = 0.5,
+  space = 0.8,
+  xlim = c(0, 2),
+  ylim = c(0, 100),  
+  ylab = "",
+ ## main = "A. Microhabitat Distribution by Foraging Mode",
+#  font.main = 2, 
+#  cex.main = 1.1,
+#  font.lab = 2,
+  axes = FALSE,
+  xaxt = "n"
+)
+
+grid()
+par(new = TRUE)
+
+bp_a <- barplot(
+  matrix_a, 
+  col = colors_a, 
+  border = "black",
+  width = 0.5,
+  space = 0.8,
+  xlim = c(0, 2),
+  ylim = c(0, 100),
+  ylab = "Percentage of lineages (%)",
+  xlab = "Foraging behavior",
+ ## main = "A. Microhabitat Distribution by Foraging Mode",
+#  font.main = 2, 
+#  cex.main = 1.1,
+#  font.lab = 2,
+  axes = TRUE,
+  las = 1,
+)
+
+
+## Add text labels inside the stacked bars for clarity
+
+text(bp_a[1], act_arb / 2, paste0(round(act_arb, 1), "%"),
+     col = "white", font = 2)
+text(bp_a[1], act_arb + (act_terr / 2), paste0(round(act_terr, 1), "%"),
+     col = "black", font = 2)
+text(bp_a[2], saw_arb / 2, paste0(round(saw_arb, 1), "%"),
+     col = "white", font = 2)
+text(bp_a[2], saw_arb + (saw_terr / 2), paste0(round(saw_terr, 1), "%"),
+     col = "black", font = 2)
+
+## Place legend cleanly outside the plotting region
+legend(
+    ##  x = 2.1, y = 80,
+  "topleft",  
+  legend = rownames(matrix_a), 
+  fill = colors_a, 
+  title = "microhabitat", 
+  bty = "n", 
+  ##title.font = 2
+
+)
+
+box()
+mtext("A", side = 2, at = 115, line = 2.9, las = 2)    
+
+
+
+## Panel B: Regime Breakdown (Grouped Bar)
+
+bp_b <- barplot(
+  matrix_b, 
+  beside = TRUE, 
+  col = "white", 
+  border = "white",
+  ylab = "",
+##  main = "B. Evolutionary Rates (Regimes) Breakdown",
+##  font.main = 2, 
+##  font.lab = 2,
+  cex.names = 0.8,
+  xaxt = "n",
+  axes = FALSE
+##  xlab = "Combined phenotypic state",
+##  ylim = c(0, 50)
+)
+
+grid()
+par(new = TRUE)
+
+bp_b <- barplot(
+  matrix_b, 
+  beside = TRUE, 
+  col = colors_b, 
+  border = "black",
+  ylab = "Total tree representation (%)",
+##  main = "B. Evolutionary Rates (Regimes) Breakdown",
+##  font.main = 2, 
+##  font.lab = 2,
+  cex.names = 0.8,
+  xlab = "Combined phenotypic state",
+  ylim = c(0, 50),
+  las = 1
+)
+
+
+## Place legend cleanly outside the plotting region
+legend(
+    ##  x = 13.5, y = 40,
+  "topleft",  
+  legend = rownames(matrix_b), 
+  fill = colors_b, 
+  title = "rate category", 
+  bty = "n"
+#  title.font = 2
+)
+
+box()
+
+mtext("B", side = 2, at = 60, line = 2.9, las = 2)    
+
+```
+
+![Figure 6. Marginal tip probabilities of foraging behavior and microhabitat preferences across 430 reptile species based on the best-fitting equal rates hidden markov model.  A) Stacked distribution of microhabitat use (arboreal vs. terrestrial) across distinct foraging behaviors (active vs. sit-and-wait).  Values inside the bars represent the total percentage of lineages reconstructed for each joint state configuration across the entire phylogeny.  B) Proportional tree representation broken down by the two estimated hidden rate categories (Regime 1: fast evolutionary dynamics; Regime 2: slow evolutionary dynamics) across all four combined phenotypic states.](imgs/figure5.png)
